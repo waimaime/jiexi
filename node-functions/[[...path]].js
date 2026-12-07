@@ -704,6 +704,8 @@ async function handleProxy(req, url) {
       'Cache-Control': upstream.status === 206 ? 'no-store' : 'public, max-age=3600',
     });
     if (contentLength) outHeaders['Content-Length'] = contentLength;
+    // 临时诊断：客户端 Range 与最终发给上游的 Range（确认 EdgeOne 是否改写）
+    outHeaders['X-Proxy-Range'] = `${range || 'none'} | ${cappedRange || 'none'} | ${contentLength || '-'}`;
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) outHeaders['Content-Range'] = contentRange;
     return new Response(upstream.body, {
