@@ -249,7 +249,7 @@ const PARSE_TIMEOUT_MS = 20000;
 const PROXY_TIMEOUT_MS = 60000;
 
 const PROXY_TOKEN = '';
-const PARSER_VERSION = '2026.12.07.1';
+const PARSER_VERSION = '2026.12.07.2';
 
 // EdgeOne Pages 函数响应体实测上限约 4MB（3MB 通过，5MB 起 504/413，平台直接回 HTML）。
 // 所以代理不能整包吐大视频：开放式 Range（播放器固定发 bytes=0-）必须切成窗口，
@@ -632,6 +632,10 @@ async function handleParse(req, url) {
 /* ---------------- 媒体代理 ---------------- */
 
 async function handleProxy(req, url) {
+  // 临时诊断：确认 EdgeOne 是否把客户端 Range 透传给函数
+  if (url.searchParams.get('__debug') === '1') {
+    return json({ ok: true, data: { range: req.headers.get('range') || 'none', ua: req.headers.get('user-agent') || '', host: url.searchParams.get('url') || '' } });
+  }
   const token = PROXY_TOKEN || (config && config.proxyToken) || '';
   if (token && url.searchParams.get('token') !== token) {
     throw new HttpError('代理令牌校验失败', 403);
