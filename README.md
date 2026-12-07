@@ -40,6 +40,17 @@ curl "https://<你的域名>/api/parse?url=<分享链接或口令>"
 
 排查代理 403 用 `GET /api/debug/proxy?url=<媒体地址>`，会返回 `{ allowed, privateBlocked, allowAll, extraHosts, referer }`。
 
+### 代理与 4MB 响应上限（重要）
+
+EdgeOne Pages 函数对**整包响应**有约 4MB 限制（实测 3MB 通过、5MB 504、7MB 413，平台直接回 HTML 错误页）。因此：
+
+- 请求带 `Range` 时，EdgeOne 会在边缘按 1MB 窗口调用函数并拼装，客户端拿到的仍是完整区间 → **大视频必须带 Range**；
+- 不带 `Range` 的整包请求超过 2MB 时，函数主动返回可读错误：`413 {"message":"文件较大（x.xMB），请使用 Range 分片下载"}`，避免小程序只看到平台 HTML；
+- 函数侧 `capProxyRange()` 还会把开放式 Range（`bytes=0-`，播放器固定这么发）收敛到 2MB 窗口，作为非 EdgeOne 环境的兜底；
+- 206 响应统一 `Cache-Control: no-store`，避免 CDN 缓存半截内容。
+
+小程序侧 `utils/api.js` 的 `downloadFile()` 已适配：先 `Range: bytes=0-0` 探测总大小，≤2MB 走原生 `wx.downloadFile`，大文件按 2MB 分片 `wx.request`（`responseType: arraybuffer`）写入 `USER_DATA_PATH` 再拼接，支持进度与取消。
+
 ## 兜底源（多源并发）
 
 主服务本地解析不出来时，会**并发**请求下列兜底源，取最先成功的那个（响应里 `_via` 标明实际用的源）：
