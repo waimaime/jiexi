@@ -249,7 +249,29 @@ const PARSE_TIMEOUT_MS = 20000;
 const PROXY_TIMEOUT_MS = 60000;
 
 const PROXY_TOKEN = '';
-const PARSER_VERSION = '2026.10.23.1';
+const PARSER_VERSION = '2026.12.07.1';
+
+// EdgeOne Pages 函数响应体实测上限约 4MB（3MB 通过，5MB 起 504/413，平台直接回 HTML）。
+// 所以代理不能整包吐大视频：开放式 Range（播放器固定发 bytes=0-）必须切成窗口，
+// 客户端下载也按同样窗口分片，否则大视频既播不了也下不了。
+const PROXY_CHUNK_BYTES = 2 * 1024 * 1024;
+
+/**
+ * 把客户端 Range 收敛成不超过 PROXY_CHUNK_BYTES 的窗口。
+ * 返回 null 表示没有 Range（整包请求）。
+ *   bytes=0-          → bytes=0-2097151
+ *   bytes=0-9999999   → bytes=0-2097151（Content-Range 会告诉调用方真实返回范围）
+ *   bytes=2097152-    → bytes=2097152-4194303
+ */
+function capProxyRange(range) {
+  if (!range) return null;
+  const m = /^bytes=(\d+)-(\d*)$/.exec(String(range).trim());
+  if (!m) return range;
+  const start = Number(m[1]);
+  const askedEnd = m[2] ? Number(m[2]) : Infinity;
+  const end = Math.min(askedEnd, start + PROXY_CHUNK_BYTES - 1);
+  return `bytes=${start}-${end}`;
+}
 
 // 本地可解析的平台（其它一律走兜底）
 const DOUYIN_RE = /douyin\.com|iesdouyin\.com|snssdk\.com|wtturl\.cn/i;
@@ -644,7 +666,8 @@ async function handleProxy(req, url) {
     headers.Origin = rule.origin;
   }
   const range = req.headers.get('range');
-  if (range) headers.Range = range;
+  const cappedRange = capProxyRange(range);
+  if (cappedRange) headers.Range = cappedRange;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
@@ -658,18 +681,28 @@ async function handleProxy(req, url) {
     }
 
     // 上游 200 但返回的是 HTML/JSON 错误页（部分 CDN 防盗链的行为）：
-    // 当成媒体透传会导致 <video> 报 net::OK 但播不出来，这里直接拦截并说明
+    // 当成媒体透传会导致 <video> 报 net:OK 但播不出来，这里直接拦截并说明
     const ctype = String(upstream.headers.get('content-type') || '').toLowerCase();
     if (/text\/html|application\/json|application\/xml|text\/plain/.test(ctype)) {
       throw new HttpError(`上游返回的不是媒体（${ctype}），直链已失效或被防盗链拦截（${host}）`, 502);
     }
 
+    const contentLength = upstream.headers.get('content-length');
+    // 没带 Range 的整包请求：超过平台上限一定会被 EdgeOne 截断成 413 HTML，
+    // 提前给出可读错误，避免小程序只看到"下载失败（413）"。
+    if (!cappedRange && contentLength && Number(contentLength) > PROXY_CHUNK_BYTES) {
+      throw new HttpError(
+        `文件较大（${(Number(contentLength) / 1048576).toFixed(1)}MB），请使用 Range 分片下载`,
+        413
+      );
+    }
+
     const outHeaders = Object.assign({}, CORS_HEADERS, {
       'Content-Type': ctype || 'application/octet-stream',
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=3600',
+      // 206 是分片窗口，别让 CDN 缓存半截内容；200 的小文件可以正常缓存 1 小时
+      'Cache-Control': upstream.status === 206 ? 'no-store' : 'public, max-age=3600',
     });
-    const contentLength = upstream.headers.get('content-length');
     if (contentLength) outHeaders['Content-Length'] = contentLength;
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) outHeaders['Content-Range'] = contentRange;
